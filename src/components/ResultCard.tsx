@@ -3,16 +3,11 @@ import type { ParsedIdentifier } from '../domain/types';
 
 interface ResultCardProps {
   item: ParsedIdentifier;
-  onEditLine: (lineNumber: number) => void;
 }
 
-function getKindHeader(item: ParsedIdentifier): string {
-  if (item.entityKind === 'Company') return 'Company · CIN';
-  if (item.entityKind === 'LLP') return 'Limited liability partnership · LLPIN';
-  return 'Unknown identifier';
-}
+function getFields(item: ParsedIdentifier): Array<[string, string]> {
+  if (!item.valid) return [];
 
-function getDisplayFields(item: ParsedIdentifier): Array<[string, string]> {
   if (item.entityKind === 'Company') {
     const stateCode = item.segments?.stateCode;
     const typeCode = item.segments?.companyTypeCode;
@@ -21,6 +16,7 @@ function getDisplayFields(item: ParsedIdentifier): Array<[string, string]> {
         'Listing status',
         item.listingStatus === 'Listed' ? 'Listed on a stock exchange' : 'Unlisted',
       ],
+      ['Company or LLP', 'Company'],
       ['Industry code (NIC)', item.industryCode ?? ''],
       ['State', stateCode ? `${item.state} (${stateCode})` : item.state],
       ['Year of incorporation', item.yearOfIncorporation],
@@ -32,6 +28,7 @@ function getDisplayFields(item: ParsedIdentifier): Array<[string, string]> {
   if (item.entityKind === 'LLP') {
     const [prefix = '', serial = ''] = item.normalized.split('-');
     return [
+      ['Entity type', 'Limited Liability Partnership (LLP)'],
       ['LLP prefix', prefix],
       ['Serial number', serial],
     ];
@@ -40,73 +37,58 @@ function getDisplayFields(item: ParsedIdentifier): Array<[string, string]> {
   return [];
 }
 
-export function ResultCard({ item, onEditLine }: ResultCardProps) {
+export function ResultCard({ item }: ResultCardProps) {
   const ok = item.valid;
-  const displayValue =
-    item.normalized.length > 70
-      ? `${item.normalized.slice(0, 52)}… (${item.normalized.length} characters)`
-      : item.normalized;
   const segments = buildSegments(item);
-  const fields = ok ? getDisplayFields(item) : [];
+  const fields = getFields(item);
+  const subtitle =
+    item.entityKind === 'LLP'
+      ? 'LLP Identification Number'
+      : 'Corporate Identity Number';
 
   return (
     <article className={`result ${ok ? 'valid' : 'invalid'}`}>
       <div className="rhead">
         <div>
-          <small>
-            Line {item.lineNumber} · {getKindHeader(item)}
-            {item.duplicateOfLine ? ` · Repeat of line ${item.duplicateOfLine}` : ''}
-          </small>
-          <div className="code">{displayValue}</div>
+          <div className="code">{item.normalized}</div>
+          <div className="kind-subtitle">{subtitle}</div>
         </div>
-        <span className="verdict">{ok ? '✓ Valid format' : '× Invalid'}</span>
+        <span className={`verdict ${ok ? 'valid' : 'invalid'}`}>
+          {ok ? 'Valid format' : 'Invalid'}
+        </span>
       </div>
 
       {segments && segments.length > 0 && (
-        <div className="segs">
+        <div className="segs" role="img" aria-label={`Breakdown of ${item.normalized}`}>
           {segments.map((seg, idx) => (
             <div
               key={idx}
               className={`seg ${seg.cls ?? ''} ${seg.bad ? 'bad-seg' : ''}`.trim()}
             >
               {seg.text}
-              <small>
-                {seg.bad ? '! ' : ''}
-                {seg.label}
-              </small>
+              <small>{seg.label}</small>
             </div>
           ))}
         </div>
       )}
 
-      {ok ? (
-        <>
-          <dl>
-            {fields.map(([label, val]) => (
-              <div key={label} style={{ display: 'contents' }}>
-                <dt>{label}</dt>
-                <dd>{val}</dd>
-              </div>
-            ))}
-          </dl>
-          {item.entityKind === 'LLP' && (
-            <p>
-              LLPINs do not encode listing status, industry, state, incorporation year or
-              company type.
-            </p>
-          )}
-        </>
-      ) : (
-        <>
-          <div className="errors">
-            {item.errors.map((err, idx) => (
-              <div key={idx}>{err}</div>
-            ))}
-          </div>
-          <button type="button" onClick={() => onEditLine(item.lineNumber)}>
-            Edit line {item.lineNumber}
-          </button>
-        </>
+      {fields.length > 0 && (
+        <dl>
+          {fields.map(([label, val]) => (
+            <div key={label} style={{ display: 'contents' }}>
+              <dt>{label}</dt>
+              <dd>{val}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+
+      {!ok && (
+        <div className="errors">
+          {item.errors.map((err, idx) => (
+            <div key={idx}>{err}</div>
+          ))}
+        </div>
       )}
     </article>
   );

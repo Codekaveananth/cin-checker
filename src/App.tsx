@@ -1,310 +1,166 @@
-import { useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { FormatGuide } from './components/FormatGuide';
+import { useState, type KeyboardEvent } from 'react';
 import { Header } from './components/Header';
 import { ResultCard } from './components/ResultCard';
 import { SAMPLE_IDENTIFIERS } from './data/samples';
 import { parseBatch } from './domain/parseBatch';
 import type { ParsedIdentifier } from './domain/types';
-import { downloadResultsCsv, formatResultsTsv } from './utils/exportCsv';
+import { downloadResultsCsv, formatPlainTextResults } from './utils/exportCsv';
 
 const MAX_LINES = 200;
 
-type FilterTab = 'all' | 'invalid' | 'valid';
-
-interface CheckedState {
-  rows: ParsedIdentifier[];
-  overLimit: boolean;
+interface CheckedBatch {
+  items: ParsedIdentifier[];
+  truncated: boolean;
+  total: number;
 }
 
-function countNonEmptyEntries(text: string): { count: number; over: boolean; first200Text: string } {
-  const lines = text.split(/\r?\n/);
-  let count = 0;
-  const keptLines: string[] = [];
+function cleanAndParse(text: string): CheckedBatch | null {
+  const lines = text
+    .split(/\r?\n/)
+    .map((line) => line.replace(/["',;]/g, '').replace(/\s+/g, '').toUpperCase())
+    .filter(Boolean);
 
-  for (const line of lines) {
-    if (line.trim()) {
-      count++;
-      if (count <= MAX_LINES) {
-        keptLines.push(line);
-      } else {
-        return { count, over: true, first200Text: keptLines.join('\n') };
-      }
-    } else if (count < MAX_LINES) {
-      keptLines.push(line);
-    }
-  }
+  if (lines.length === 0) return null;
 
-  return { count, over: false, first200Text: text };
+  const truncated = lines.length > MAX_LINES;
+  const { results } = parseBatch(lines.slice(0, MAX_LINES).join('\n'));
+  return {
+    items: results,
+    truncated,
+    total: lines.length,
+  };
 }
 
 export function App() {
   const [input, setInput] = useState('');
-  const [checked, setChecked] = useState<CheckedState | null>(null);
-  const [filter, setFilter] = useState<FilterTab>('all');
-  const [emptyNotice, setEmptyNotice] = useState(false);
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'blocked'>('idle');
+  const [checked, setChecked] = useState<CheckedBatch | null>(null);
+  const [copyLabel, setCopyLabel] = useState('Copy results');
 
-  const inputRef = useRef<HTMLTextAreaElement>(null);
-  const numbersRef = useRef<HTMLDivElement>(null);
-  const panelRef = useRef<HTMLElement>(null);
-
-  const entryInfo = useMemo(() => countNonEmptyEntries(input), [input]);
-
-  const lineNumbers = useMemo(() => {
-    const lineCount = input.split('\n', 10000).length;
-    return Array.from({ length: Math.max(8, lineCount) }, (_, i) => i + 1).join('\n');
-  }, [input]);
-
-  const syncScroll = () => {
-    if (numbersRef.current && inputRef.current) {
-      numbersRef.current.scrollTop = inputRef.current.scrollTop;
-    }
-  };
-
-  const runCheck = (textToCheck = input) => {
-    const info = countNonEmptyEntries(textToCheck);
-    if (info.count === 0) {
-      setEmptyNotice(true);
-      inputRef.current?.focus();
-      return;
-    }
-    setEmptyNotice(false);
-    const { results } = parseBatch(info.first200Text);
-    setChecked({ rows: results, overLimit: info.over });
-    setFilter('all');
-
-    requestAnimationFrame(() => {
-      panelRef.current?.focus({ preventScroll: true });
-      if (window.innerWidth <= 760) {
-        panelRef.current?.scrollIntoView();
-      }
-    });
-  };
-
-  const handleInputChange = (nextValue: string) => {
-    setInput(nextValue);
-    setChecked(null);
-    setEmptyNotice(false);
+  const runCheck = (text = input) => {
+    setChecked(cleanAndParse(text));
   };
 
   const handleLoadSample = () => {
     setInput(SAMPLE_IDENTIFIERS);
-    setEmptyNotice(false);
     runCheck(SAMPLE_IDENTIFIERS);
   };
 
   const handleClear = () => {
     setInput('');
     setChecked(null);
-    setEmptyNotice(false);
-    inputRef.current?.focus();
-  };
-
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    runCheck();
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+    if (e.ctrlKey && e.key === 'Enter') {
       e.preventDefault();
       runCheck();
     }
   };
 
-  const handleEditLine = (lineNumber: number) => {
-    const textarea = inputRef.current;
-    if (!textarea) return;
-    const lines = input.split('\n');
-    const start = lines.slice(0, lineNumber - 1).reduce((sum, l) => sum + l.length + 1, 0);
-    const end = start + (lines[lineNumber - 1]?.length ?? 0);
-    textarea.focus();
-    textarea.setSelectionRange(start, end);
-    textarea.scrollTop = Math.max(0, (lineNumber - 2) * 32);
-  };
-
-  const visibleRows = useMemo(() => {
-    if (!checked) return [];
-    if (filter === 'invalid') return checked.rows.filter((r) => !r.valid);
-    if (filter === 'valid') return checked.rows.filter((r) => r.valid);
-    return checked.rows;
-  }, [checked, filter]);
-
-  const validCount = useMemo(
-    () => (checked ? checked.rows.filter((r) => r.valid).length : 0),
-    [checked],
-  );
-
   const handleCopy = async () => {
-    const text = formatResultsTsv(visibleRows);
-    let ok = true;
+    if (!checked) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(formatPlainTextResults(checked.items));
+      setCopyLabel('Copied');
     } catch {
-      const temp = document.createElement('textarea');
-      temp.value = text;
-      temp.style.position = 'fixed';
-      temp.style.top = '0';
-      document.body.append(temp);
-      temp.select();
-      try {
-        ok = document.execCommand('copy');
-      } catch {
-        ok = false;
-      }
-      temp.remove();
+      setCopyLabel('Copy failed');
     }
-    setCopyStatus(ok ? 'copied' : 'blocked');
-    setTimeout(() => setCopyStatus('idle'), 2000);
+    setTimeout(() => setCopyLabel('Copy results'), 1500);
   };
 
-  const noticeText = entryInfo.over
-    ? 'Only the first 200 non-empty lines will be checked and exported. Split the rest into another batch.'
-    : emptyNotice
-      ? 'Enter at least one CIN or LLPIN, or load the sample.'
-      : '';
-
-  const copyLabel =
-    copyStatus === 'copied'
-      ? 'Copied ✓'
-      : copyStatus === 'blocked'
-        ? 'Copy blocked'
-        : 'Copy results';
+  const validCount = checked ? checked.items.filter((item) => item.valid).length : 0;
+  const invalidCount = checked ? checked.items.length - validCount : 0;
 
   return (
-    <>
+    <div className="wrap">
       <Header />
-      <main>
-        <form onSubmit={handleSubmit}>
-          <div className="row">
-            <h2>
-              <label htmlFor="input">Your list</label>
-            </h2>
+
+      <div className="grid">
+        <section className="panel" aria-labelledby="inlabel">
+          <label id="inlabel" htmlFor="input">
+            Paste CINs or LLPINs
+          </label>
+          <textarea
+            id="input"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={handleKeyDown}
+            spellCheck={false}
+            placeholder={'L17110MH1973PLC019786\nAAA-1234'}
+          />
+          <p className="hint">
+            One per line. Spaces, commas and quotes are ignored. Press Ctrl+Enter to check.
+          </p>
+          <div className="actions">
+            <button id="check" type="button" onClick={() => runCheck()}>
+              Check
+            </button>
             <button
-              type="button"
               id="sample"
-              hidden={entryInfo.count > 0}
+              className="ghost"
+              type="button"
               onClick={handleLoadSample}
             >
               Load sample
             </button>
-          </div>
-          <p id="hint">Paste one CIN or LLPIN per line. Blank lines are skipped.</p>
-          <div className="editor">
-            <div id="numbers" ref={numbersRef} aria-hidden="true">
-              {lineNumbers}
-            </div>
-            <textarea
-              id="input"
-              ref={inputRef}
-              value={input}
-              onChange={(e) => handleInputChange(e.target.value)}
-              onScroll={syncScroll}
-              onKeyDown={handleKeyDown}
-              wrap="off"
-              spellCheck={false}
-              autoComplete="off"
-              aria-describedby="hint counter notice"
-              placeholder={'L17110MH1973PLC019786\nAAA-1234'}
-            />
-          </div>
-          <div className="row">
-            <span id="counter">
-              {entryInfo.over ? '200+' : entryInfo.count} / 200 entries
-            </span>
-            <button
-              type="button"
-              id="clear"
-              disabled={!input}
-              onClick={handleClear}
-            >
-              Clear list
+            <button id="clear" className="ghost" type="button" onClick={handleClear}>
+              Clear
             </button>
           </div>
-          <div role="alert" id="notice">
-            {noticeText}
-          </div>
-          <div className="row actions">
-            <button type="submit" id="check">
-              Check numbers &nbsp; →
-            </button>
-            <small>Ctrl / ⌘ + Enter</small>
-          </div>
-        </form>
-
-        <section tabIndex={-1} id="panel" ref={panelRef}>
-          <div className="row">
-            <h2 id="title">{checked ? 'Results' : 'Format guide'}</h2>
-            <div id="exportRow" hidden={!checked}>
-              <button type="button" id="copy" onClick={handleCopy}>
-                {copyLabel}
-              </button>
-              <button
-                type="button"
-                id="csv"
-                onClick={() => downloadResultsCsv(visibleRows)}
-              >
-                Export CSV ↓
-              </button>
-            </div>
-          </div>
-
-          <div id="summary" role="status">
-            {checked
-              ? `${checked.rows.length} checked · ${validCount} valid · ${
-                  checked.rows.length - validCount
-                } invalid${
-                  checked.overLimit ? ' · Limit reached. Remaining entries skipped.' : ''
-                }`
-              : 'CIN · Corporate Identity Number · 21 characters'}
-          </div>
-
-          <nav id="filters" aria-label="Filter results" hidden={!checked}>
-            <button
-              type="button"
-              aria-pressed={filter === 'all'}
-              onClick={() => setFilter('all')}
-            >
-              All
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'invalid'}
-              disabled={checked ? validCount === checked.rows.length : false}
-              onClick={() => setFilter('invalid')}
-            >
-              Invalid
-            </button>
-            <button
-              type="button"
-              aria-pressed={filter === 'valid'}
-              disabled={checked ? validCount === 0 : false}
-              onClick={() => setFilter('valid')}
-            >
-              Valid
-            </button>
-          </nav>
-
-          {!checked ? (
-            <FormatGuide />
-          ) : (
-            <div id="results">
-              {visibleRows.map((item) => (
-                <ResultCard
-                  key={`${item.lineNumber}-${item.raw}`}
-                  item={item}
-                  onEditLine={handleEditLine}
-                />
-              ))}
-            </div>
-          )}
         </section>
-      </main>
-      <footer className="row">
-        <small>Checks run on this device. Your list stays in the browser.</small>
-        <small>Up to 200 entries per check</small>
+
+        <section className="panel" aria-live="polite" aria-label="Results">
+          <div id="summary" className="summary">
+            {checked && (
+              <>
+                <span className="pill">{checked.items.length} checked</span>
+                <span className="pill ok">{validCount} valid</span>
+                <span className="pill bad">{invalidCount} invalid</span>
+              </>
+            )}
+          </div>
+
+          <div id="notice" className="notice">
+            {checked?.truncated
+              ? `Only the first ${MAX_LINES} of ${checked.total} lines were checked. Split the list to check the rest.`
+              : ''}
+          </div>
+
+          <div id="results">
+            {!checked ? (
+              <div className="empty">
+                <strong>Nothing to check yet</strong>
+                Paste one or more numbers on the left, or load the sample to see how results
+                look.
+              </div>
+            ) : (
+              checked.items.map((item) => (
+                <ResultCard key={`${item.lineNumber}-${item.raw}`} item={item} />
+              ))
+            )}
+          </div>
+
+          <div className="actions" id="exportRow" hidden={!checked}>
+            <button id="copy" className="ghost" type="button" onClick={handleCopy}>
+              {copyLabel}
+            </button>
+            <button
+              id="csv"
+              className="ghost"
+              type="button"
+              onClick={() => checked && downloadResultsCsv(checked.items)}
+            >
+              Download CSV
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <footer>
+        This tool checks format and structure only. It does not confirm that a company or LLP
+        exists or is active. For that, check the MCA portal or filesure.in.
       </footer>
-    </>
+    </div>
   );
 }
 
